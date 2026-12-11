@@ -1,10 +1,9 @@
-# Template Dokploy: n8n (fila + webhooks + MCP + worker) + Postgres/pgvector + Redis
+# Template Dokploy: n8n (fila + webhooks + worker) + Postgres/pgvector + Redis
 
 [variables]
 # Domínios (ajuste se quiser outros nomes)
 editor_domain = "n8n-editor.ltech.app.br"
 webhook_domain = "n8n-webhook.ltech.app.br"
-mcp_domain = "n8n-mcp-wh.ltech.app.br"
 
 # Segredos gerados automaticamente
 postgres_password = "${password:32}"
@@ -23,20 +22,25 @@ mounts = []
 serviceName = "n8n-editor"
 port = 5678
 host = "${editor_domain}"
+path = "/"
 
+# Só /webhook/ vai ao processador de webhooks. Deixe o Strip Path DESLIGADO,
+# senão todo webhook responde 404.
 [[config.domains]]
 serviceName = "n8n-webhook"
 port = 5678
 host = "${webhook_domain}"
+path = "/webhook"
 
+# O resto do host de webhook (/webhook-test/, /webhook-waiting/, /form/) vai ao editor.
 [[config.domains]]
-serviceName = "n8n-mcp-webhook"
+serviceName = "n8n-editor"
 port = 5678
-host = "${mcp_domain}"
-path = "/mcp"
+host = "${webhook_domain}"
+path = "/"
 
 [config.env]
-# Versão fixa do n8n, aplicada nos 4 serviços (editor, webhook, mcp-webhook, worker).
+# Versão fixa do n8n, aplicada nos 3 serviços (editor, webhook, worker).
 # O n8n não aceita downgrade do banco: não use versão menor que a do banco restaurado.
 N8N_VERSION = "2.43.5"
 N8N_EDITOR_HOST = "${editor_domain}"
