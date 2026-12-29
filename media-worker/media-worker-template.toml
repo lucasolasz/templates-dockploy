@@ -1,0 +1,50 @@
+# Template Dokploy: media-worker (API + worker + Postgres)
+#
+# Depois do deploy, crie o acesso de cada aplicação no terminal do container "api":
+#   npm run tenant -- create nome-da-aplicacao
+# Ele mostra o token (só desta vez) e o segredo do webhook.
+
+[variables]
+# Domínio da API (ajuste se quiser outro nome)
+media_domain = "midia.ltech.app.br"
+
+# Segredos gerados automaticamente
+postgres_password = "${hash:48}"
+# Precisa ter 64 caracteres de 0 a 9 e de a a f. GUARDE-A fora do servidor:
+# trocar muda o segredo de webhook de todas as aplicações.
+master_key = "${hash:64}"
+
+[config]
+mounts = []
+
+[[config.domains]]
+serviceName = "api"
+port = 8080
+host = "${media_domain}"
+
+[config.env]
+# Segredos. Não troque POSTGRES_PASSWORD depois do primeiro deploy: o banco
+# continua com a senha antiga.
+POSTGRES_PASSWORD = "${postgres_password}"
+MASTER_KEY = "${master_key}"
+
+# Porta da API dentro do container. Se mudar, mude também na aba Domains.
+PORT = "8080"
+# Só se o storage for acessado por HTTP ou IP interno. Ex.: rustfs
+ALLOW_PRIVATE_HOSTS = ""
+
+# Limite do container worker. WORKER_CPUS não pode passar das CPUs do servidor.
+WORKER_CPUS = "2"
+WORKER_MEMORY = "2g"
+# Tarefas ao mesmo tempo: imagens e, à parte, vídeos e ZIPs
+LIGHT_CONCURRENCY = "4"
+HEAVY_CONCURRENCY = "1"
+# De ultrafast a veryslow: mais lento, arquivo menor
+FFMPEG_PRESET = "fast"
+
+# Limites de cada pedido
+MAX_IMAGE_MB = "50"
+MAX_VIDEO_MB = "2048"
+MAX_ZIP_GB = "50"
+MAX_ZIP_FILES = "10000"
+VIDEO_TIMEOUT_MINUTES = "30"

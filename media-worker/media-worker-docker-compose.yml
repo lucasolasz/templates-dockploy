@@ -1,0 +1,66 @@
+# media-worker (converte imagem e vídeo e monta ZIP): API + worker + Postgres próprio
+# Template Dokploy. Regras: sem container_name, sem ports (usar expose), sem networks.
+# O Docker clona o repositório e faz o build: não precisa publicar imagem.
+
+# API e worker são o mesmo programa. Só a variável ROLE muda.
+x-app: &app
+  build:
+    context: https://github.com/lucasolasz/media-worker.git#main
+  restart: unless-stopped
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+x-env: &env
+  DATABASE_URL: postgres://media:${POSTGRES_PASSWORD}@postgres:5432/media
+  MASTER_KEY: ${MASTER_KEY}
+  PORT: ${PORT:-8080}
+  ALLOW_PRIVATE_HOSTS: ${ALLOW_PRIVATE_HOSTS:-}
+  LIGHT_CONCURRENCY: ${LIGHT_CONCURRENCY:-4}
+  HEAVY_CONCURRENCY: ${HEAVY_CONCURRENCY:-1}
+  FFMPEG_PRESET: ${FFMPEG_PRESET:-fast}
+  MAX_IMAGE_MB: ${MAX_IMAGE_MB:-50}
+  MAX_VIDEO_MB: ${MAX_VIDEO_MB:-2048}
+  MAX_ZIP_GB: ${MAX_ZIP_GB:-50}
+  MAX_ZIP_FILES: ${MAX_ZIP_FILES:-10000}
+  VIDEO_TIMEOUT_MINUTES: ${VIDEO_TIMEOUT_MINUTES:-30}
+
+services:
+  # Recebe os pedidos. É o único com domínio.
+  api:
+    <<: *app
+    environment:
+      <<: *env
+      ROLE: api
+    expose:
+      - ${PORT:-8080}
+
+  # Faz o trabalho pesado. O limite impede que um vídeo trave o servidor.
+  worker:
+    <<: *app
+    environment:
+      <<: *env
+      ROLE: worker
+    cpus: ${WORKER_CPUS:-2}
+    mem_limit: ${WORKER_MEMORY:-2g}
+    # Tempo para terminar a tarefa atual antes de parar.
+    stop_grace_period: 2m
+
+  # Guarda os acessos, a fila e as tarefas. Nunca guarda foto nem vídeo.
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: media
+      POSTGRES_DB: media
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U media -d media"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres_data:
