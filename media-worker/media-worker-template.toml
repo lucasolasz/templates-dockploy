@@ -1,8 +1,7 @@
 # Template Dokploy: media-worker (API + worker + Postgres)
 #
-# Depois do deploy, crie o acesso de cada aplicação no terminal do container "api":
-#   npm run tenant -- create nome-da-aplicacao
-# Ele mostra o token (só desta vez) e o segredo do webhook.
+# Depois do deploy, copie a chave que vem depois de "camdrop:" em API_KEYS (aba
+# Environment) para a variável MEDIA_API_TOKEN do CamDrop.
 
 [variables]
 # Domínio da API (ajuste se quiser outro nome)
@@ -13,6 +12,8 @@ postgres_password = "${hash:48}"
 # Precisa ter 64 caracteres de 0 a 9 e de a a f. GUARDE-A fora do servidor:
 # trocar muda o segredo de webhook de todas as aplicações.
 master_key = "${hash:64}"
+# Chave que o CamDrop usa para chamar a API
+camdrop_key = "${hash:64}"
 
 [config]
 mounts = []
@@ -27,6 +28,11 @@ host = "${media_domain}"
 # continua com a senha antiga.
 POSTGRES_PASSWORD = "${postgres_password}"
 MASTER_KEY = "${master_key}"
+
+# Quem pode usar a API: nome:chave, separados por vírgula. Para outra aplicação,
+# gere outra chave (openssl rand -hex 32): camdrop:CHAVE1,outra:CHAVE2
+# Tirou da lista e fez o deploy, a aplicação perde o acesso.
+API_KEYS = "camdrop:${camdrop_key}"
 
 # Porta da API dentro do container. Se mudar, mude também na aba Domains.
 PORT = "8080"
