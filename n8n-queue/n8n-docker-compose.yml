@@ -34,6 +34,8 @@ x-n8n-env: &n8n-env
   QUEUE_BULL_REDIS_PORT: "6379"
   QUEUE_BULL_REDIS_PASSWORD: ${REDIS_PASSWORD}
   QUEUE_BULL_REDIS_DB: "2"
+  # Execução manual também vai ao worker (no n8n 3 isto é fixo e a variável é ignorada)
+  OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS: "true"
   # Abre /healthz no worker (no editor já existe)
   QUEUE_HEALTH_CHECK_ACTIVE: "true"
   # Nó Code roda no container n8n-runner, sem acesso às senhas e à chave do n8n
@@ -132,7 +134,7 @@ services:
   n8n-worker:
     image: n8nio/n8n:${N8N_VERSION}
     restart: unless-stopped
-    command: worker --concurrency=${N8N_WORKER_CONCURRENCY:-5}
+    command: worker --concurrency=${N8N_WORKER_CONCURRENCY:-10}
     environment:
       <<: *n8n-env
       NODE_OPTIONS: --max-old-space-size=1536
@@ -163,8 +165,9 @@ services:
     environment:
       N8N_RUNNERS_TASK_BROKER_URI: http://n8n-worker:5679
       N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN}
-      # Desliga o processo após 15 s sem uso e libera a memória
-      N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT: "15"
+      # Desliga o processo após 5 min sem uso e libera a memória. Religar custa ~1 s
+      # na execução seguinte; por isso não use um valor muito baixo.
+      N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT: "300"
       GENERIC_TIMEZONE: ${GENERIC_TIMEZONE:-America/Sao_Paulo}
     depends_on:
       n8n-worker:
