@@ -1,8 +1,16 @@
-# n8n em modo fila (editor + webhooks + worker) + Postgres (pgvector) + Redis
+# n8n em modo fila (editor + worker + task runner) + Postgres (pgvector) + Redis
 # Template Dokploy. Regras: sem container_name, sem ports (usar expose), sem networks.
-# Volume n8n_data compartilhado por TODOS os containers do n8n (nós da comunidade e config).
+# Dimensionado para 2 vCPU / 8 GB. Limites de memória somam ~5,3 GB; o resto fica
+# para o Dokploy, o Traefik e o sistema.
 
-# Variáveis compartilhadas por TODOS os containers do n8n (mesma imagem, mesma chave).
+# Rotação de log: sem isto o json-file do Docker cresce até encher o disco.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# Variáveis compartilhadas pelo editor e pelo worker (mesma imagem, mesma chave).
 x-n8n-env: &n8n-env
   # Banco
   DB_TYPE: postgresdb
@@ -11,55 +19,55 @@ x-n8n-env: &n8n-env
   DB_POSTGRESDB_DATABASE: ${POSTGRES_DB}
   DB_POSTGRESDB_USER: ${POSTGRES_USER}
   DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
-  # Chave de criptografia: precisa ser IDÊNTICA em todos os containers
+  # Chave de criptografia: precisa ser IDÊNTICA nos dois containers
   N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
   # Endereços (N8N_HOST recebe só o hostname, sem https://)
-  N8N_HOST: ${N8N_EDITOR_HOST}
-  N8N_EDITOR_BASE_URL: https://${N8N_EDITOR_HOST}
+  N8N_HOST: ${N8N_HOST}
   N8N_PROTOCOL: https
+  N8N_EDITOR_BASE_URL: https://${N8N_HOST}/
+  N8N_WEBHOOK_URL: https://${N8N_HOST}/
   # Atrás do Traefik (1 proxy): n8n interpreta corretamente o IP de origem
   N8N_PROXY_HOPS: "1"
-  WEBHOOK_URL: https://${N8N_WEBHOOK_HOST}/
-  NODE_ENV: production
   # Modo fila (Redis). DB 2 é só da fila: as credenciais Redis dos workflows usam outro DB.
   EXECUTIONS_MODE: queue
   QUEUE_BULL_REDIS_HOST: redis
   QUEUE_BULL_REDIS_PORT: "6379"
   QUEUE_BULL_REDIS_PASSWORD: ${REDIS_PASSWORD}
   QUEUE_BULL_REDIS_DB: "2"
-  OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS: "true"
-  # Abre /healthz no worker (no editor e no webhook já existe)
+  # Abre /healthz no worker (no editor já existe)
   QUEUE_HEALTH_CHECK_ACTIVE: "true"
-  # Runners / código
-  N8N_RUNNERS_ENABLED: "true"
-  N8N_RUNNERS_MODE: internal
-  N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
-  N8N_NODE_PATH: /home/node/.n8n/nodes
-  # Histórico de execuções (EXECUTIONS_DATA_MAX_AGE é em HORAS: 336 = 14 dias)
+  # Nó Code roda no container n8n-runner, sem acesso às senhas e à chave do n8n
+  N8N_RUNNERS_MODE: external
+  N8N_RUNNERS_BROKER_LISTEN_ADDRESS: 0.0.0.0
+  N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN}
+  # Arquivos no Postgres: editor e worker enxergam os mesmos, e a limpeza abaixo os remove
+  N8N_DEFAULT_BINARY_DATA_MODE: database
+  # Histórico: apaga pelo que vier primeiro, idade em HORAS (336 = 14 dias) ou quantidade
   EXECUTIONS_DATA_PRUNE: "true"
   EXECUTIONS_DATA_MAX_AGE: ${EXECUTIONS_DATA_MAX_AGE:-336}
+  EXECUTIONS_DATA_PRUNE_MAX_COUNT: ${EXECUTIONS_DATA_PRUNE_MAX_COUNT:-10000}
   # Fuso horário
   GENERIC_TIMEZONE: ${GENERIC_TIMEZONE:-America/Sao_Paulo}
-
-# Liveness: só confere se o processo responde. O readiness derrubaria o container
-# numa oscilação curta do Redis/Postgres, que o n8n já reconecta sozinho.
-x-n8n-healthcheck: &n8n-healthcheck
-  test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:5678/healthz || exit 1"]
-  interval: 30s
-  timeout: 5s
-  retries: 3
-  start_period: 60s
 
 services:
   postgres:
     image: pgvector/pgvector:pg17
     restart: unless-stopped
+    command: postgres -c shared_buffers=256MB -c effective_cache_size=768MB -c random_page_cost=1.1
+    shm_size: 256mb
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    # Tempo para o banco fechar limpo antes do Docker matar o processo
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    logging: *logging
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 10s
@@ -72,21 +80,30 @@ services:
     restart: unless-stopped
     command: redis-server --requirepass ${REDIS_PASSWORD} --appendonly yes
     environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      # Lida pelo redis-cli do healthcheck
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
     volumes:
       - redis_data:/data
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    logging: *logging
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep PONG"]
+      test: ["CMD-SHELL", "redis-cli ping | grep PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 20s
 
-  # Editor (interface) + gatilhos agendados. Roda as migrações do banco ao subir.
+  # Interface, agendamentos e recepção de webhooks. Roda as migrações do banco ao
+  # subir. É único: o n8n Community não permite mais de um.
   n8n-editor:
     image: n8nio/n8n:${N8N_VERSION}
     restart: unless-stopped
-    environment: *n8n-env
+    environment:
+      <<: *n8n-env
+      NODE_OPTIONS: --max-old-space-size=768
     volumes:
       - n8n_data:/home/node/.n8n
     expose:
@@ -96,44 +113,67 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    stop_grace_period: 45s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    logging: *logging
     healthcheck:
       test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:5678/healthz || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 10
-      start_period: 60s
+      start_period: 120s
 
-  # Processador de webhooks (recebe /webhook/... e coloca na fila)
-  n8n-webhook:
-    image: n8nio/n8n:${N8N_VERSION}
-    restart: unless-stopped
-    command: webhook
-    environment: *n8n-env
-    volumes:
-      - n8n_data:/home/node/.n8n
-    expose:
-      - 5678
-    deploy:
-      replicas: ${N8N_WEBHOOK_REPLICAS:-1}
-    depends_on:
-      n8n-editor:
-        condition: service_healthy
-    healthcheck: *n8n-healthcheck
-
-  # Worker: executa os workflows puxando da fila. Sem domínio público.
+  # Executa os workflows puxando da fila. Sem domínio público.
+  # Mantenha UM só: cada worker exige o próprio n8n-runner. Para mais vazão, suba
+  # N8N_WORKER_CONCURRENCY.
   n8n-worker:
     image: n8nio/n8n:${N8N_VERSION}
     restart: unless-stopped
-    command: worker --concurrency=${N8N_WORKER_CONCURRENCY:-10}
-    environment: *n8n-env
+    command: worker --concurrency=${N8N_WORKER_CONCURRENCY:-5}
+    environment:
+      <<: *n8n-env
+      NODE_OPTIONS: --max-old-space-size=1536
     volumes:
+      # Mesmo volume do editor: é onde ficam os nós da comunidade
       - n8n_data:/home/node/.n8n
-    deploy:
-      replicas: ${N8N_WORKER_REPLICAS:-1}
     depends_on:
       n8n-editor:
         condition: service_healthy
-    healthcheck: *n8n-healthcheck
+    # O n8n espera até 30 s as execuções em andamento; o padrão do Docker (10 s) as cortaria
+    stop_grace_period: 45s
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+    logging: *logging
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:5678/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  # Roda o JavaScript e o Python do nó Code. Precisa ser da MESMA versão do n8n.
+  n8n-runner:
+    image: n8nio/runners:${N8N_VERSION}
+    restart: unless-stopped
+    environment:
+      N8N_RUNNERS_TASK_BROKER_URI: http://n8n-worker:5679
+      N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN}
+      # Desliga o processo após 15 s sem uso e libera a memória
+      N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT: "15"
+      GENERIC_TIMEZONE: ${GENERIC_TIMEZONE:-America/Sao_Paulo}
+    depends_on:
+      n8n-worker:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    logging: *logging
 
 volumes:
   postgres_data:
