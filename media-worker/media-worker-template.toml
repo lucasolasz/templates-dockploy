@@ -1,11 +1,14 @@
 # Template Dokploy: media-worker (API + worker + Postgres)
 #
+# DEPOIS DE IMPORTAR: aba Domains -> editar o domínio -> ligar HTTPS com certificado
+# Let's Encrypt -> Deploy. O Dokploy sempre importa domínio sem HTTPS.
+#
 # Depois do deploy, copie a chave que vem depois de "camdrop:" em API_KEYS (aba
 # Environment) para a variável MEDIA_API_TOKEN do CamDrop.
 
 [variables]
-# Domínio da API (ajuste se quiser outro nome)
-media_domain = "midia.ltech.app.br"
+# Aleatório, gerado pelo Dokploy: <app>-<hash>-<ip-do-servidor>.sslip.io
+media_domain = "${domain}"
 
 # Segredos gerados automaticamente
 postgres_password = "${hash:48}"

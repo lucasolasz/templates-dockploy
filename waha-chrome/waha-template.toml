@@ -1,7 +1,11 @@
 # Template Dokploy: WAHA (WhatsApp HTTP API)
+#
+# DEPOIS DE IMPORTAR: aba Domains -> editar o domínio -> ligar HTTPS com certificado
+# Let's Encrypt -> Deploy. O Dokploy sempre importa domínio sem HTTPS.
 
 [variables]
-waha_domain = "waha.ltech.app.br"
+# Aleatório, gerado pelo Dokploy: <app>-<hash>-<ip-do-servidor>.sslip.io
+waha_domain = "${domain}"
 waha_dashboard_password = "${password:32}"
 
 # ATENÇÃO (migração): se o WAHA atual já é usado pelos seus workflows, depois de
